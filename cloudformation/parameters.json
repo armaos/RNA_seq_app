@@ -1,0 +1,8 @@
+[
+  {"ParameterKey":"ProjectName","ParameterValue":"ngs-platform"},
+  {"ParameterKey":"Environment","ParameterValue":"prod"},
+  {"ParameterKey":"DefaultVPCId","ParameterValue":"vpc-f190428b"},
+  {"ParameterKey":"DefaultSubnetIds","ParameterValue":"subnet-0655fafa74d31abe6,subnet-348c011a"},
+  {"ParameterKey":"MaxvCpus","ParameterValue":"64"},
+  {"ParameterKey":"EnableSpotInstances","ParameterValue":"false"}
+]

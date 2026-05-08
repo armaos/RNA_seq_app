@@ -1,0 +1,470 @@
+{% extends "base.html" %}
+
+{% block title %}Launch Analysis - FASTQ Analysis Platform{% endblock %}
+
+{% block content %}
+<nav aria-label="breadcrumb">
+    <ol class="breadcrumb">
+        <li class="breadcrumb-item"><a href="{{ url_for('index') }}">Dashboard</a></li>
+        <li class="breadcrumb-item"><a href="{{ url_for('project_detail', project_id=project.project_id) }}">{{ project.project_id }}</a></li>
+        <li class="breadcrumb-item"><a href="{{ url_for('sample_detail', sample_id=sample.sample_id) }}">{{ sample.sample_name }}</a></li>
+        <li class="breadcrumb-item active">Launch Analysis</li>
+    </ol>
+</nav>
+
+<h1 class="mb-4">Launch Analysis: {{ sample.sample_name }}</h1>
+
+<div class="row">
+    <div class="col-md-8">
+        <div class="card">
+            <div class="card-header">
+                <h5 class="mb-0">Analysis Configuration</h5>
+            </div>
+            <div class="card-body">
+                <div class="alert alert-info">
+                    <i class="bi bi-info-circle"></i> This will be run #{{ next_run_number }} for this sample.
+                </div>
+
+                <form method="POST" action="{{ url_for('launch_analysis', sample_id=sample.sample_id) }}" id="launch-form">
+                    {% if not job_definition_options %}
+                    <input type="hidden" name="job_definition" id="job_definition" value="{{ default_job_definition }}">
+                    {% endif %}
+                    {% if job_definition_limits %}
+                    <div id="compute-limit-summary" class="small text-muted mb-3"></div>
+                    {% endif %}
+                    <div class="mb-3">
+                        <label class="form-label">Sample Information</label>
+                        <div class="card bg-light">
+                            <div class="card-body">
+                                <p class="mb-1"><strong>Sample ID:</strong> <code>{{ sample.sample_id }}</code></p>
+                                <p class="mb-1"><strong>R1 FASTQ:</strong> <code>{{ sample.r1_fastq_path.split('/')[-1] }}</code></p>
+                                {% if sample.get('r2_fastq_path') %}
+                                <p class="mb-0"><strong>R2 FASTQ:</strong> <code>{{ sample.r2_fastq_path.split('/')[-1] }}</code></p>
+                                {% else %}
+                                <p class="mb-0"><strong>R2 FASTQ:</strong> <span class="text-muted">Not provided (R1 only)</span></p>
+                                {% endif %}
+                            </div>
+                        </div>
+                    </div>
+
+                    {% if job_definition_options %}
+                    <div class="mb-3">
+                        <label for="job_definition" class="form-label">Compute Size</label>
+                        <select class="form-select" id="job_definition" name="job_definition" required>
+                            {% for option in job_definition_options %}
+                            <option value="{{ option.name }}" {% if option.name == default_job_definition %}selected{% endif %}>
+                                {{ option.label }} ({{ option.vcpus }} vCPU / {{ (option.memory / 1024) | round(1) }} GB)
+                            </option>
+                            {% endfor %}
+                        </select>
+                        <small class="form-text text-muted">
+                            Select the Batch job definition to use for this run.
+                        </small>
+                    </div>
+                    {% endif %}
+
+                    <div class="mb-3">
+                        <label for="profile_selector" class="form-label">Pipeline Profile</label>
+                        <select class="form-select" id="profile_selector">
+                            <option value="none">none (standard 4-step)</option>
+                            <option value="P1">P1</option>
+                            <option value="P2">P2</option>
+                            <option value="P3">P3</option>
+                            <option value="P4">P4</option>
+                            <option value="Pt">Pt</option>
+                            <option value="PC">PC</option>
+                        </select>
+                        <small class="form-text text-muted">
+                            Choose <code>none</code> for standard mode, or a profile to enable profile workflow.
+                        </small>
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="parameters" class="form-label">Analysis Parameters (JSON)</label>
+                        <div class="alert alert-info mb-2">
+                            <i class="bi bi-info-circle"></i> <strong>Default Parameters:</strong> The parameters below are pre-filled with defaults. You can modify them as needed.
+                        </div>
+                        <textarea class="form-control font-monospace" id="parameters" name="parameters" rows="10" 
+                                  required>{{ default_parameters }}</textarea>
+                        <small class="form-text text-muted">
+                            Edit the JSON parameters above. Default values are pre-filled. Optional for profile runs: set <code>"trinity_iterations": 5</code> to override the selected profile's default iteration count.
+                        </small>
+                        <button type="button" class="btn btn-sm btn-outline-secondary mt-2" onclick="resetToDefaults()">
+                            <i class="bi bi-arrow-counterclockwise"></i> Reset to Defaults
+                        </button>
+                    </div>
+
+                    <div id="validation-error" class="alert alert-danger d-none mb-3" role="alert">
+                        <i class="bi bi-exclamation-triangle"></i> <span id="validation-error-text"></span>
+                    </div>
+                    <div id="validation-warning" class="alert alert-warning d-none mb-3" role="alert">
+                        <i class="bi bi-exclamation-circle"></i> <span id="validation-warning-text"></span>
+                    </div>
+
+                    <div class="d-grid gap-2 d-md-flex justify-content-md-end">
+                        <a href="{{ url_for('sample_detail', sample_id=sample.sample_id) }}" 
+                           class="btn btn-secondary" id="launch-cancel-link">Cancel</a>
+                        <button type="submit" id="launch-button" class="btn btn-success" disabled>
+                            <i class="bi bi-play-circle"></i> Launch Analysis
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+const defaultParameters = {{ default_parameters | safe }};
+const jobDefinitionLimits = {{ job_definition_limits | tojson | safe }};
+
+function withUiOnlyProfileKeysRemoved(params) {
+    const cleaned = { ...(params || {}) };
+    delete cleaned.profile_mode;
+    delete cleaned.profile_name;
+    return cleaned;
+}
+
+// Expected parameter types (Vectorlabs pipeline)
+const parameterTypes = {
+    "trinity_threads": "number",
+    "trinity_max_memory": "string",
+    "trinity_heap_space": "string",
+    "rsem_threads": "number",
+    "blast_threads": "number",
+    "blast_max_hits": "number",
+    "blast_evalue": "string",
+    "trinity_iterations": "number",
+    "profile_mode": "string",
+    "profile_name": "string"
+};
+
+const profileSelector = document.getElementById('profile_selector');
+const PROFILE_VALUES = new Set(['Pt', 'P1', 'P2', 'P3', 'P4', 'PC']);
+const PROFILE_DEFAULT_ITERATIONS = {
+    Pt: 1,
+    P1: 3,
+    P2: 2,
+    P3: 1,
+    P4: 10,
+    PC: 1
+};
+
+function syncTrinityIterationsInEditor(forceDefault = false) {
+    const textarea = document.getElementById('parameters');
+    if (!textarea) return;
+    let params = {};
+    try {
+        params = JSON.parse(textarea.value || '{}');
+    } catch (e) {
+        params = {};
+    }
+    params = withUiOnlyProfileKeysRemoved(params);
+    if (params.trinity_iterations === undefined && params.profile_iterations !== undefined) {
+        params.trinity_iterations = params.profile_iterations;
+    }
+    delete params.profile_iterations;
+    const selected = profileSelector ? (profileSelector.value || 'none') : 'none';
+    if (selected === 'none') {
+        delete params.trinity_iterations;
+    } else {
+        const defaultIterations = PROFILE_DEFAULT_ITERATIONS[selected] || 3;
+        if (forceDefault || params.trinity_iterations === undefined) {
+            params.trinity_iterations = defaultIterations;
+        }
+    }
+    textarea.value = JSON.stringify(params, null, 2);
+}
+
+function parseMemoryToMb(s) {
+    if (s === null || s === undefined || s === '') return null;
+    if (typeof s === 'number') return s;
+    const str = String(s).trim().replace(/\s/g, '');
+    const m = str.match(/^(\d+(?:\.\d+)?)\s*([A-Za-z]*)$/);
+    if (!m) return null;
+    const num = parseFloat(m[1]);
+    let u = (m[2] || 'M').toUpperCase();
+    if (u === '' || u === 'M' || u === 'MB' || u === 'MIB' || u === 'MI') return num;
+    if (u === 'G' || u === 'GB' || u === 'GIB' || u === 'GI') return num * 1024;
+    if (u === 'T' || u === 'TB' || u === 'TIB' || u === 'TI') return num * 1024 * 1024;
+    return null;
+}
+
+function getSelectedComputeLimits() {
+    const sel = document.getElementById('job_definition');
+    let name = null;
+    if (sel && sel.value) name = sel.value;
+    else if (jobDefinitionLimits && jobDefinitionLimits.length) name = jobDefinitionLimits[0].name;
+    const lim = (jobDefinitionLimits || []).find((x) => x.name === name);
+    return lim || (jobDefinitionLimits && jobDefinitionLimits[0]) || null;
+}
+
+function updateComputeLimitSummary() {
+    const el = document.getElementById('compute-limit-summary');
+    if (!el) return;
+    const lim = getSelectedComputeLimits();
+    if (!lim) {
+        el.textContent = '';
+        return;
+    }
+    const gib = (lim.memory_mb / 1024).toFixed(1);
+    const safeThreads = Math.max(1, lim.vcpus - 1);
+    el.textContent = `For ${lim.label}: max ${lim.vcpus} for trinity_threads, rsem_threads, and blast_threads; trinity_max_memory and trinity_heap_space must each be ≤ ${lim.memory_mb} MiB (~${gib} GiB). Recommended: keep thread values below the max (e.g. ${safeThreads}) to reduce execution errors from thread creation/resource pressure.`;
+}
+
+function validateComputeAgainstSelection(params) {
+    const lim = getSelectedComputeLimits();
+    if (!lim) return [];
+    const errs = [];
+    const v = lim.vcpus;
+    const mem = lim.memory_mb;
+    ['trinity_threads', 'rsem_threads', 'blast_threads'].forEach((k) => {
+        if (params[k] === undefined || params[k] === null) return;
+        const n = Number(params[k]);
+        if (!Number.isFinite(n)) return;
+        if (n > v) {
+            errs.push(`${k} (${n}) must be ≤ ${v} (selected compute: ${lim.label}).`);
+        }
+    });
+    ['trinity_max_memory', 'trinity_heap_space'].forEach((k) => {
+        if (params[k] === undefined || params[k] === null) return;
+        const mb = parseMemoryToMb(params[k]);
+        if (mb === null) {
+            errs.push(`${k} must be a memory string like "20G" or "${mem}M".`);
+            return;
+        }
+        if (mb > mem) {
+            errs.push(`${k} (${String(params[k])}) exceeds ${mem} MiB for ${lim.label}.`);
+        }
+    });
+    return errs;
+}
+
+function advisoryWarningsForCompute(params) {
+    const lim = getSelectedComputeLimits();
+    if (!lim) return [];
+    const warns = [];
+    const v = lim.vcpus;
+    ['trinity_threads', 'rsem_threads', 'blast_threads'].forEach((k) => {
+        if (params[k] === undefined || params[k] === null) return;
+        const n = Number(params[k]);
+        if (!Number.isFinite(n)) return;
+        if (n === v) {
+            warns.push(`${k} is set to ${v}/${v} on ${lim.label}. This can increase thread/resource errors; consider ${Math.max(1, v - 1)} for stability.`);
+        }
+    });
+    return warns;
+}
+
+function inferProfileSelectionFromParams(params) {
+    const pmRaw = params ? params.profile_mode : null;
+    const pm = String(pmRaw || 'none').toLowerCase();
+    if (pm === 'profile') {
+        const pname = String((params && params.profile_name) || 'P1');
+        return PROFILE_VALUES.has(pname) ? pname : 'P1';
+    }
+    if (PROFILE_VALUES.has(String(pmRaw))) {
+        return String(pmRaw);
+    }
+    return 'none';
+}
+
+function resetToDefaults() {
+    if (confirm('Reset parameters to default values? Your current changes will be lost.')) {
+        const cleanedDefaults = withUiOnlyProfileKeysRemoved(defaultParameters);
+        document.getElementById('parameters').value = JSON.stringify(cleanedDefaults, null, 2);
+        if (profileSelector) {
+            profileSelector.value = inferProfileSelectionFromParams(defaultParameters);
+        }
+        syncTrinityIterationsInEditor(false);
+        validateParameters(); // Re-validate after reset
+    }
+}
+
+function validateParameters() {
+    const paramsText = document.getElementById('parameters').value.trim();
+    const errorDiv = document.getElementById('validation-error');
+    const errorText = document.getElementById('validation-error-text');
+    const warningDiv = document.getElementById('validation-warning');
+    const warningText = document.getElementById('validation-warning-text');
+    const launchButton = document.getElementById('launch-button');
+    
+    // Hide error by default
+    errorDiv.classList.add('d-none');
+    warningDiv.classList.add('d-none');
+    launchButton.disabled = true;
+    
+    if (!paramsText) {
+        errorText.textContent = 'Parameters cannot be empty.';
+        errorDiv.classList.remove('d-none');
+        return false;
+    }
+    
+    // Validate JSON syntax
+    let params;
+    try {
+        params = JSON.parse(paramsText);
+    } catch (err) {
+        errorText.textContent = `Invalid JSON syntax: ${err.message}`;
+        errorDiv.classList.remove('d-none');
+        return false;
+    }
+    
+    if (typeof params !== 'object' || params === null || Array.isArray(params)) {
+        errorText.textContent = 'Parameters must be a JSON object.';
+        errorDiv.classList.remove('d-none');
+        return false;
+    }
+    
+    // Validate parameter types
+    const errors = [];
+    for (const [key, value] of Object.entries(params)) {
+        if (key in parameterTypes) {
+            const expectedType = parameterTypes[key];
+            const actualType = typeof value;
+            
+            // Special check for numbers (NaN is also typeof 'number')
+            if (expectedType === 'number') {
+                if (actualType !== 'number' || isNaN(value) || !isFinite(value)) {
+                    errors.push(`"${key}" must be a valid number (got: ${JSON.stringify(value)})`);
+                }
+            } else if (actualType !== expectedType) {
+                errors.push(`"${key}" must be a ${expectedType} (got: ${actualType})`);
+            }
+        }
+        // Allow extra parameters, but warn if they're not in the expected list
+    }
+    
+    if (errors.length > 0) {
+        errorText.textContent = 'Parameter type errors:\n' + errors.join('\n');
+        errorDiv.classList.remove('d-none');
+        updateComputeLimitSummary();
+        return false;
+    }
+
+    const computeErrs = validateComputeAgainstSelection(params);
+    if (computeErrs.length > 0) {
+        errorText.textContent = 'Selected compute size limits:\n' + computeErrs.join('\n');
+        errorDiv.classList.remove('d-none');
+        updateComputeLimitSummary();
+        return false;
+    }
+
+    if (params.trinity_iterations !== undefined) {
+        const n = Number(params.trinity_iterations);
+        if (!Number.isInteger(n) || n < 1) {
+            errorText.textContent = '"trinity_iterations" must be an integer greater than or equal to 1.';
+            errorDiv.classList.remove('d-none');
+            updateComputeLimitSummary();
+            return false;
+        }
+    }
+    
+    // Validation passed
+    errorDiv.classList.add('d-none');
+    launchButton.disabled = false;
+    const advisories = advisoryWarningsForCompute(params);
+    if (advisories.length > 0) {
+        warningText.textContent = advisories.join(' ');
+        warningDiv.classList.remove('d-none');
+    } else {
+        warningDiv.classList.add('d-none');
+    }
+    updateComputeLimitSummary();
+    return true;
+}
+
+// Validate on input change
+document.getElementById('parameters').addEventListener('input', () => {
+    validateParameters();
+});
+
+// Validate on form submit (double-check)
+const launchForm = document.getElementById('launch-form');
+const launchButton = document.getElementById('launch-button');
+const launchCancelLink = document.getElementById('launch-cancel-link');
+let isLaunchSubmitting = false;
+
+function freezeLaunchForm() {
+    if (isLaunchSubmitting) {
+        return;
+    }
+    isLaunchSubmitting = true;
+
+    // Do NOT disable textarea/select because disabled fields are not submitted.
+    // Only prevent further edits/interaction while allowing the current values to submit.
+    launchForm.querySelectorAll('textarea').forEach((el) => {
+        el.setAttribute('readonly', 'readonly');
+    });
+    launchForm.querySelectorAll('button[type="button"]').forEach((el) => {
+        el.disabled = true;
+    });
+
+    // Show submitting state on primary action.
+    launchButton.disabled = true;
+    launchButton.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>Submitting...';
+
+    // Prevent navigating away while submission is in-flight.
+    if (launchCancelLink) {
+        // Disable only the cancel navigation; keep form fields enabled for submission.
+        launchCancelLink.classList.add('disabled');
+        launchCancelLink.setAttribute('aria-disabled', 'true');
+        launchCancelLink.setAttribute('tabindex', '-1');
+        launchCancelLink.style.pointerEvents = 'none';
+    }
+}
+
+launchForm.addEventListener('submit', function(e) {
+    if (isLaunchSubmitting) {
+        e.preventDefault();
+        return false;
+    }
+
+    if (!validateParameters()) {
+        e.preventDefault();
+        return false;
+    }
+
+    // Enforce profile controls from dropdown only.
+    try {
+        const raw = JSON.parse(document.getElementById('parameters').value || '{}');
+        const params = withUiOnlyProfileKeysRemoved(raw);
+        const selected = profileSelector ? (profileSelector.value || 'none') : 'none';
+        if (selected === 'none') {
+            params.profile_mode = 'none';
+        } else {
+            params.profile_mode = 'profile';
+            params.profile_name = selected;
+        }
+        document.getElementById('parameters').value = JSON.stringify(params, null, 2);
+    } catch (err) {
+        e.preventDefault();
+        return false;
+    }
+
+    freezeLaunchForm();
+});
+
+// Initial validation
+document.getElementById('parameters').value = JSON.stringify(withUiOnlyProfileKeysRemoved(defaultParameters), null, 2);
+if (profileSelector) {
+    profileSelector.value = inferProfileSelectionFromParams(defaultParameters);
+}
+syncTrinityIterationsInEditor(false);
+validateParameters();
+
+if (profileSelector) {
+    profileSelector.addEventListener('change', () => {
+        syncTrinityIterationsInEditor(true);
+        validateParameters();
+    });
+}
+
+const jobDefSelectLaunch = document.getElementById('job_definition');
+if (jobDefSelectLaunch) {
+    jobDefSelectLaunch.addEventListener('change', () => validateParameters());
+}
+updateComputeLimitSummary();
+</script>
+{% endblock %}
+

@@ -1,0 +1,190 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'S3 Lifecycle Rules for prefix-specific file management (cAb* deletion, Ab* retention)'
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: 'ngs-platform'
+    Description: 'Base name for all resources'
+  
+  Environment:
+    Type: String
+    Default: 'prod'
+    AllowedValues: ['dev', 'staging', 'prod']
+    Description: 'Environment name'
+
+  UploadsBucketName:
+    Type: String
+    Description: 'Name of the uploads S3 bucket (from main infrastructure stack)'
+
+Resources:
+  # Lambda execution role for custom resource
+  LifecycleLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ProjectName}-s3-lifecycle-lambda-role-${Environment}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: S3LifecycleAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetBucketLifecycleConfiguration
+                  - s3:PutBucketLifecycleConfiguration
+                  - s3:GetBucketLocation
+                Resource: !Sub 'arn:aws:s3:::${UploadsBucketName}'
+
+  # Lambda function to update S3 lifecycle configuration
+  LifecycleLambdaFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${ProjectName}-s3-lifecycle-updater-${Environment}'
+      Runtime: python3.11
+      Handler: index.handler
+      Role: !GetAtt LifecycleLambdaRole.Arn
+      Timeout: 300
+      Code:
+        ZipFile: |
+          import json
+          import boto3
+          import urllib3
+          
+          s3_client = boto3.client('s3')
+          http = urllib3.PoolManager()
+          
+          def send_response(event, context, response_status, response_data):
+              response_body = json.dumps({
+                  'Status': response_status,
+                  'Reason': 'See the details in CloudWatch Log Stream: ' + context.log_stream_name,
+                  'PhysicalResourceId': context.log_stream_name,
+                  'StackId': event['StackId'],
+                  'RequestId': event['RequestId'],
+                  'LogicalResourceId': event['LogicalResourceId'],
+                  'Data': response_data
+              })
+              
+              response_url = event['ResponseURL']
+              http.request('PUT', response_url, body=response_body, headers={'content-type': ''})
+          
+          def handler(event, context):
+              bucket_name = event['ResourceProperties']['BucketName']
+              request_type = event['RequestType']
+              response_data = {}
+              
+              try:
+                  if request_type in ['Create', 'Update']:
+                      # Get existing lifecycle configuration
+                      try:
+                          existing_config = s3_client.get_bucket_lifecycle_configuration(Bucket=bucket_name)
+                          existing_rules = existing_config.get('Rules', [])
+                      except s3_client.exceptions.NoSuchLifecycleConfiguration:
+                          existing_rules = []
+                      
+                      # Build new lifecycle rules
+                      new_rules = []
+                      
+                      # Keep existing rules (those not managed by this template)
+                      for rule in existing_rules:
+                          if rule.get('Id') not in ['DeleteOldCAbfiles', 'KeepAbInGlacier']:
+                              new_rules.append(rule)
+                      
+                      # Add rule: Delete files with prefix "cAb" after 1825 days (60 months)
+                      new_rules.append({
+                          'Id': 'DeleteOldCAbfiles',
+                          'Status': 'Enabled',
+                          'Filter': {
+                              'Prefix': 'cAb'
+                          },
+                          'Expiration': {
+                              'Days': 1825
+                          }
+                      })
+                      
+                      # Add rule: Files with prefix "Ab" stay in Glacier indefinitely
+                      new_rules.append({
+                          'Id': 'KeepAbInGlacier',
+                          'Status': 'Enabled',
+                          'Filter': {
+                              'Prefix': 'Ab'
+                          },
+                          'Transitions': [
+                              {
+                                  'Days': 30,
+                                  'StorageClass': 'STANDARD_IA'
+                              },
+                              {
+                                  'Days': 180,
+                                  'StorageClass': 'GLACIER_IR'
+                              }
+                          ]
+                      })
+                      
+                      # Apply new lifecycle configuration
+                      s3_client.put_bucket_lifecycle_configuration(
+                          Bucket=bucket_name,
+                          LifecycleConfiguration={
+                              'Rules': new_rules
+                          }
+                      )
+                      
+                      response_data['Message'] = f'Lifecycle rules updated for bucket {bucket_name}'
+                      
+                  elif request_type == 'Delete':
+                      # On delete, remove only our managed rules, keep others
+                      try:
+                          existing_config = s3_client.get_bucket_lifecycle_configuration(Bucket=bucket_name)
+                          existing_rules = existing_config.get('Rules', [])
+                          
+                          # Keep only rules not managed by this template
+                          remaining_rules = [
+                              rule for rule in existing_rules 
+                              if rule.get('Id') not in ['DeleteOldCAbfiles', 'KeepAbInGlacier']
+                          ]
+                          
+                          if remaining_rules:
+                              s3_client.put_bucket_lifecycle_configuration(
+                                  Bucket=bucket_name,
+                                  LifecycleConfiguration={
+                                      'Rules': remaining_rules
+                                  }
+                              )
+                          else:
+                              # Delete lifecycle configuration if no rules remain
+                              s3_client.delete_bucket_lifecycle(Bucket=bucket_name)
+                          
+                          response_data['Message'] = f'Lifecycle rules removed from bucket {bucket_name}'
+                      except s3_client.exceptions.NoSuchLifecycleConfiguration:
+                          # No lifecycle config exists, nothing to delete
+                          response_data['Message'] = 'No lifecycle configuration to remove'
+                  
+                  # Send success response
+                  send_response(event, context, 'SUCCESS', response_data)
+                  
+              except Exception as e:
+                  print(f"Error: {str(e)}")
+                  response_data['Error'] = str(e)
+                  send_response(event, context, 'FAILED', response_data)
+
+  # Custom resource to trigger Lambda on create/update/delete
+  LifecycleRulesResource:
+    Type: AWS::CloudFormation::CustomResource
+    Properties:
+      ServiceToken: !GetAtt LifecycleLambdaFunction.Arn
+      BucketName: !Ref UploadsBucketName
+
+Outputs:
+  LifecycleRulesStatus:
+    Description: Status of lifecycle rules configuration
+    Value: 'Configured'
+    Export:
+      Name: !Sub '${ProjectName}-s3-lifecycle-rules-${Environment}'

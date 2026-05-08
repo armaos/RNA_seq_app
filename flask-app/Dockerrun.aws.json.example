@@ -1,0 +1,47 @@
+{
+  "AWSEBDockerrunVersion": "1",
+  "Image": {
+    "Name": "123456789012.dkr.ecr.us-east-1.amazonaws.com/ngs-flask-app:latest",
+    "Update": "true"
+  },
+  "Ports": [
+    {
+      "ContainerPort": "5000"
+    }
+  ],
+  "Environment": [
+    {
+      "Name": "AWS_REGION",
+      "Value": "us-east-1"
+    },
+    {
+      "Name": "UPLOADS_BUCKET",
+      "Value": "ngs-platform-uploads-prod"
+    },
+    {
+      "Name": "RESULTS_BUCKET",
+      "Value": "ngs-platform-results-prod"
+    },
+    {
+      "Name": "PROJECTS_TABLE",
+      "Value": "ngs-platform-projects-prod"
+    },
+    {
+      "Name": "SAMPLES_TABLE",
+      "Value": "ngs-platform-samples-prod"
+    },
+    {
+      "Name": "ANALYSIS_JOBS_TABLE",
+      "Value": "ngs-platform-analysis-jobs-prod"
+    },
+    {
+      "Name": "BATCH_QUEUE_NAME",
+      "Value": "ngs-platform-job-queue-prod"
+    },
+    {
+      "Name": "BATCH_JOB_DEFINITION",
+      "Value": "ngs-platform-analysis-job-def-prod"
+    }
+  ]
+}
+

@@ -1,0 +1,727 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'FASTQ Upload, Management & Analysis Platform - Core Infrastructure (Using Default VPC)'
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: 'ngs-platform'
+    Description: 'Base name for all resources'
+  
+  Environment:
+    Type: String
+    Default: 'prod'
+    AllowedValues: ['dev', 'staging', 'prod']
+    Description: 'Environment name'
+
+  DefaultVPCId:
+    Type: AWS::EC2::VPC::Id
+    Description: 'Default VPC ID (get with: aws ec2 describe-vpcs --filters "Name=isDefault,Values=true" --query "Vpcs[0].VpcId" --output text)'
+
+  DefaultSubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: 'Comma-separated list of default VPC subnet IDs (get with: aws ec2 describe-subnets --filters "Name=vpc-id,Values=<vpc-id>" --query "Subnets[*].SubnetId" --output text)'
+
+  MaxvCpus:
+    Type: Number
+    Default: 64
+    Description: 'Maximum vCPUs for Batch compute environment (default: 64, adjust based on budget)'
+
+  BatchRootVolumeSizeGB:
+    Type: Number
+    Default: 300
+    Description: 'Root EBS volume size in GB for AWS Batch EC2 instances'
+
+  EnableSpotInstances:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: 'Enable Spot instances for cost savings (recommended)'
+
+Conditions:
+  EnableSpot:
+    Fn::Equals:
+      - !Ref EnableSpotInstances
+      - 'true'
+
+Resources:
+  # S3 Buckets
+  UploadsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${ProjectName}-uploads-${Environment}'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          # Rule 1: All files transition to Standard-IA after 30 days (minimum), then Glacier after 180 days
+          - Id: StandardToIAToGlacier
+            Status: Enabled
+            Transitions:
+              - TransitionInDays: 30
+                StorageClass: STANDARD_IA
+              - TransitionInDays: 180
+                StorageClass: GLACIER_IR
+          # Note: Prefix-specific rules (cAb deletion after 1825 days, Ab retention) will be managed separately
+          # CloudFormation has limitations with Filter in lifecycle rules
+          # These can be configured via AWS Console or CLI if needed
+
+  ResultsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${ProjectName}-results-${Environment}'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          # Rule 1: All files transition to Standard-IA after 30 days (minimum), then Glacier after 180 days
+          - Id: StandardToIAToGlacier
+            Status: Enabled
+            Transitions:
+              - TransitionInDays: 30
+                StorageClass: STANDARD_IA
+              - TransitionInDays: 180
+                StorageClass: GLACIER_IR
+            # Results stay in Glacier indefinitely (no expiration)
+
+  # DynamoDB Tables
+  ProjectsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${ProjectName}-projects-${Environment}'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: project_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: project_id
+          KeyType: HASH
+
+  SamplesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${ProjectName}-samples-${Environment}'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: project_id
+          AttributeType: S
+        - AttributeName: sample_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: project_id
+          KeyType: HASH
+        - AttributeName: sample_id
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: sample_id-index
+          KeySchema:
+            - AttributeName: sample_id
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+
+  AnalysisJobsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${ProjectName}-analysis-jobs-${Environment}'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: project_id
+          AttributeType: S
+        - AttributeName: submitted_at_job_id
+          AttributeType: S
+        - AttributeName: project_id_sample_id
+          AttributeType: S
+        - AttributeName: job_id
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+      KeySchema:
+        - AttributeName: project_id
+          KeyType: HASH
+        - AttributeName: submitted_at_job_id
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: sample-jobs-index
+          KeySchema:
+            - AttributeName: project_id_sample_id
+              KeyType: HASH
+            - AttributeName: submitted_at_job_id
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: job-id-index
+          KeySchema:
+            - AttributeName: job_id
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+        - IndexName: status-index
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: submitted_at_job_id
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  # Cognito User Pool for authentication
+  CognitoUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub '${ProjectName}-users-${Environment}'
+      AutoVerifiedAttributes:
+        - email
+      UsernameAttributes:
+        - email
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+      Schema:
+        - Name: email
+          AttributeDataType: String
+          Required: true
+          Mutable: true
+        - Name: role
+          AttributeDataType: String
+          Required: false
+          Mutable: true
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      UserPoolTags:
+        Environment: !Ref Environment
+        Project: !Ref ProjectName
+
+  CognitoUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub '${ProjectName}-client-${Environment}'
+      UserPoolId: !Ref CognitoUserPool
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      PreventUserExistenceErrors: ENABLED
+
+  AuditLogsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${ProjectName}-audit-logs-${Environment}'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: timestamp
+          AttributeType: S
+        - AttributeName: log_id
+          AttributeType: S
+        - AttributeName: username
+          AttributeType: S
+        - AttributeName: action
+          AttributeType: S
+      KeySchema:
+        - AttributeName: timestamp
+          KeyType: HASH
+        - AttributeName: log_id
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: username-index
+          KeySchema:
+            - AttributeName: username
+              KeyType: HASH
+            - AttributeName: timestamp
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: action-index
+          KeySchema:
+            - AttributeName: action
+              KeyType: HASH
+            - AttributeName: timestamp
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  # Security Group for Batch (using default VPC)
+  BatchSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub '${ProjectName}-batch-sg-${Environment}'
+      GroupDescription: Security group for AWS Batch compute instances
+      VpcId: !Ref DefaultVPCId
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-batch-sg-${Environment}'
+
+  # IAM Roles
+  BatchServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ProjectName}-batch-service-role-${Environment}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: batch.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSBatchServiceRole
+
+  BatchInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ProjectName}-batch-instance-role-${Environment}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonEC2ContainerServiceforEC2Role
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy
+
+  BatchJobRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ProjectName}-batch-job-role-${Environment}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: S3Access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:ListBucket
+                Resource:
+                  - !GetAtt UploadsBucket.Arn
+                  - !GetAtt ResultsBucket.Arn
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource:
+                  - !Sub '${UploadsBucket.Arn}/*'
+                  - !Sub '${ResultsBucket.Arn}/*'
+        - PolicyName: DynamoDBAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                Resource:
+                  - !GetAtt AnalysisJobsTable.Arn
+                  - !Sub '${AnalysisJobsTable.Arn}/index/*'
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                Resource:
+                  - !GetAtt SamplesTable.Arn
+                  - !Sub '${SamplesTable.Arn}/index/*'
+        - PolicyName: CloudWatchLogs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: '*'
+
+  BatchExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ProjectName}-batch-execution-role-${Environment}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+  FlaskAppRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ProjectName}-flask-app-role-${Environment}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: DynamoDBAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                Resource:
+                  - !GetAtt ProjectsTable.Arn
+                  - !Sub '${ProjectsTable.Arn}/index/*'
+                  - !GetAtt SamplesTable.Arn
+                  - !Sub '${SamplesTable.Arn}/index/*'
+                  - !GetAtt AnalysisJobsTable.Arn
+                  - !Sub '${AnalysisJobsTable.Arn}/index/*'
+                  - !GetAtt AuditLogsTable.Arn
+                  - !Sub '${AuditLogsTable.Arn}/index/*'
+        - PolicyName: CognitoAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - cognito-idp:AdminGetUser
+                  - cognito-idp:ListUsers
+                  - cognito-idp:AdminListGroupsForUser
+                  - cognito-idp:AdminCreateUser
+                  - cognito-idp:AdminUpdateUserAttributes
+                  - cognito-idp:AdminSetUserPassword
+                  - cognito-idp:AdminEnableUser
+                  - cognito-idp:AdminDisableUser
+                  - cognito-idp:AdminInitiateAuth
+                Resource: !GetAtt CognitoUserPool.Arn
+        - PolicyName: S3Access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:ListBucket
+                Resource:
+                  - !GetAtt UploadsBucket.Arn
+                  - !GetAtt ResultsBucket.Arn
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource:
+                  - !Sub '${UploadsBucket.Arn}/*'
+                  - !Sub '${ResultsBucket.Arn}/*'
+        - PolicyName: BatchAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - batch:SubmitJob
+                  - batch:DescribeJobs
+                  - batch:ListJobs
+                  - batch:CancelJob
+                Resource: '*'
+        - PolicyName: CloudWatchLogs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: '*'
+
+  BatchInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref BatchInstanceRole
+
+  BatchLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub '${ProjectName}-batch-lt-${Environment}'
+      LaunchTemplateData:
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeType: gp3
+              VolumeSize: !Ref BatchRootVolumeSizeGB
+              DeleteOnTermination: true
+
+  # AWS Batch Compute Environment
+  # Note: When EnableSpotInstances=true, the Spot Fleet service-linked role must exist.
+  # AWS typically creates it automatically, but if it doesn't exist, create it with:
+  # aws iam create-service-linked-role --aws-service-name spotfleet.amazonaws.com
+  BatchComputeEnvironment:
+    Type: AWS::Batch::ComputeEnvironment
+    Properties:
+      Type: MANAGED
+      State: ENABLED
+      ServiceRole: !GetAtt BatchServiceRole.Arn
+      ComputeResources:
+        Type: !If
+          - EnableSpot
+          - SPOT
+          - EC2
+        MinvCpus: 0
+        MaxvCpus: !Ref MaxvCpus
+        DesiredvCpus: 0
+        InstanceTypes:
+          # High tier must land on r6a.2xlarge
+          - r6a.2xlarge
+        AllocationStrategy: !If
+          - EnableSpot
+          - SPOT_CAPACITY_OPTIMIZED
+          - BEST_FIT
+        SpotIamFleetRole: !If
+          - EnableSpot
+          - !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-service-role/ec2spotfleet.amazonaws.com/AWSServiceRoleForEC2SpotFleet'
+          - !Ref AWS::NoValue
+        Subnets: !Ref DefaultSubnetIds
+        SecurityGroupIds:
+          - !Ref BatchSecurityGroup
+        InstanceRole: !GetAtt BatchInstanceProfile.Arn
+        LaunchTemplate:
+          LaunchTemplateId: !Ref BatchLaunchTemplate
+          Version: !GetAtt BatchLaunchTemplate.LatestVersionNumber
+        Tags:
+          Environment: !Ref Environment
+          Project: !Ref ProjectName
+
+  BatchComputeEnvironmentSmall:
+    Type: AWS::Batch::ComputeEnvironment
+    Properties:
+      Type: MANAGED
+      State: ENABLED
+      ServiceRole: !GetAtt BatchServiceRole.Arn
+      ComputeResources:
+        Type: !If
+          - EnableSpot
+          - SPOT
+          - EC2
+        MinvCpus: 0
+        MaxvCpus: !Ref MaxvCpus
+        DesiredvCpus: 0
+        InstanceTypes:
+          # Standard tier must land on m6a.2xlarge
+          - m6a.2xlarge
+        AllocationStrategy: !If
+          - EnableSpot
+          - SPOT_CAPACITY_OPTIMIZED
+          - BEST_FIT
+        SpotIamFleetRole: !If
+          - EnableSpot
+          - !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-service-role/ec2spotfleet.amazonaws.com/AWSServiceRoleForEC2SpotFleet'
+          - !Ref AWS::NoValue
+        Subnets: !Ref DefaultSubnetIds
+        SecurityGroupIds:
+          - !Ref BatchSecurityGroup
+        InstanceRole: !GetAtt BatchInstanceProfile.Arn
+        Tags:
+          Environment: !Ref Environment
+          Project: !Ref ProjectName
+        LaunchTemplate:
+          LaunchTemplateId: !Ref BatchLaunchTemplate
+          Version: !GetAtt BatchLaunchTemplate.LatestVersionNumber
+
+  BatchComputeEnvironmentHigh:
+    Type: AWS::Batch::ComputeEnvironment
+    Properties:
+      Type: MANAGED
+      State: ENABLED
+      ServiceRole: !GetAtt BatchServiceRole.Arn
+      ComputeResources:
+        Type: !If
+          - EnableSpot
+          - SPOT
+          - EC2
+        MinvCpus: 0
+        MaxvCpus: !Ref MaxvCpus
+        DesiredvCpus: 0
+        InstanceTypes:
+          # XL tier must land on r6a.4xlarge
+          - r6a.4xlarge
+        AllocationStrategy: !If
+          - EnableSpot
+          - SPOT_CAPACITY_OPTIMIZED
+          - BEST_FIT
+        SpotIamFleetRole: !If
+          - EnableSpot
+          - !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-service-role/ec2spotfleet.amazonaws.com/AWSServiceRoleForEC2SpotFleet'
+          - !Ref AWS::NoValue
+        Subnets: !Ref DefaultSubnetIds
+        SecurityGroupIds:
+          - !Ref BatchSecurityGroup
+        InstanceRole: !GetAtt BatchInstanceProfile.Arn
+        Tags:
+          Environment: !Ref Environment
+          Project: !Ref ProjectName
+
+        # Reuse the same launch template (root volume sizing).
+        LaunchTemplate:
+          LaunchTemplateId: !Ref BatchLaunchTemplate
+          Version: !GetAtt BatchLaunchTemplate.LatestVersionNumber
+
+  # AWS Batch Job Queue
+  BatchJobQueue:
+    Type: AWS::Batch::JobQueue
+    Properties:
+      JobQueueName: !Sub '${ProjectName}-job-queue-${Environment}'
+      State: ENABLED
+      Priority: 1
+      ComputeEnvironmentOrder:
+        - Order: 1
+          ComputeEnvironment: !Ref BatchComputeEnvironment
+
+  BatchJobQueueSmall:
+    Type: AWS::Batch::JobQueue
+    Properties:
+      JobQueueName: !Sub '${ProjectName}-job-queue-small-${Environment}'
+      State: ENABLED
+      Priority: 1
+      ComputeEnvironmentOrder:
+        - Order: 1
+          ComputeEnvironment: !Ref BatchComputeEnvironmentSmall
+
+  BatchJobQueueHigh:
+    Type: AWS::Batch::JobQueue
+    Properties:
+      JobQueueName: !Sub '${ProjectName}-job-queue-high-${Environment}'
+      State: ENABLED
+      Priority: 1
+      ComputeEnvironmentOrder:
+        - Order: 1
+          ComputeEnvironment: !Ref BatchComputeEnvironmentHigh
+
+  # CloudWatch Log Groups
+  FlaskAppLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/${ProjectName}/flask-app/${Environment}'
+      RetentionInDays: 30
+
+  BatchLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/${ProjectName}/batch/${Environment}'
+      RetentionInDays: 30
+
+Outputs:
+  UploadsBucketName:
+    Description: Name of the uploads S3 bucket
+    Value: !Ref UploadsBucket
+    Export:
+      Name: !Sub '${ProjectName}-uploads-bucket-${Environment}'
+
+  ResultsBucketName:
+    Description: Name of the results S3 bucket
+    Value: !Ref ResultsBucket
+    Export:
+      Name: !Sub '${ProjectName}-results-bucket-${Environment}'
+
+  ProjectsTableName:
+    Description: Name of the Projects DynamoDB table
+    Value: !Ref ProjectsTable
+    Export:
+      Name: !Sub '${ProjectName}-projects-table-${Environment}'
+
+  SamplesTableName:
+    Description: Name of the Samples DynamoDB table
+    Value: !Ref SamplesTable
+    Export:
+      Name: !Sub '${ProjectName}-samples-table-${Environment}'
+
+  AnalysisJobsTableName:
+    Description: Name of the AnalysisJobs DynamoDB table
+    Value: !Ref AnalysisJobsTable
+    Export:
+      Name: !Sub '${ProjectName}-analysis-jobs-table-${Environment}'
+
+  CognitoUserPoolId:
+    Description: Cognito User Pool ID
+    Value: !Ref CognitoUserPool
+    Export:
+      Name: !Sub '${ProjectName}-cognito-pool-id-${Environment}'
+
+  CognitoUserPoolClientId:
+    Description: Cognito User Pool Client ID
+    Value: !Ref CognitoUserPoolClient
+    Export:
+      Name: !Sub '${ProjectName}-cognito-client-id-${Environment}'
+
+  AuditLogsTableName:
+    Description: Name of the AuditLogs DynamoDB table
+    Value: !Ref AuditLogsTable
+    Export:
+      Name: !Sub '${ProjectName}-audit-logs-table-${Environment}'
+
+  BatchJobQueueNameOut:
+    Description: Name of the Batch job queue
+    Value: !Ref BatchJobQueue
+    Export:
+      Name: !Sub '${ProjectName}-batch-queue-${Environment}'
+
+  BatchJobQueueName:
+    Description: Name of the Batch job queue
+    Value: !Ref BatchJobQueue
+    Export:
+      Name: !Sub '${ProjectName}-batch-queue-name-${Environment}'
+
+  FlaskAppRoleArn:
+    Description: ARN of the Flask app IAM role
+    Value: !GetAtt FlaskAppRole.Arn
+    Export:
+      Name: !Sub '${ProjectName}-flask-role-arn-${Environment}'
+
+  BatchJobRoleArn:
+    Description: ARN of the Batch job IAM role
+    Value: !GetAtt BatchJobRole.Arn
+    Export:
+      Name: !Sub '${ProjectName}-batch-job-role-arn-${Environment}'
+
+  BatchExecutionRoleArn:
+    Description: ARN of the Batch execution IAM role (for ECR pull and CloudWatch logs)
+    Value: !GetAtt BatchExecutionRole.Arn
+    Export:
+      Name: !Sub '${ProjectName}-batch-execution-role-arn-${Environment}'
+
+  DefaultVPCId:
+    Description: Default VPC ID used
+    Value: !Ref DefaultVPCId
+    Export:
+      Name: !Sub '${ProjectName}-vpc-id-${Environment}'
+

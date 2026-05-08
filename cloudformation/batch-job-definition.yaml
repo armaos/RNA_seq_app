@@ -1,0 +1,185 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'AWS Batch Job Definition for FASTQ Analysis'
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: 'ngs-platform'
+    Description: 'Base name for all resources'
+  
+  Environment:
+    Type: String
+    Default: 'prod'
+    AllowedValues: ['dev', 'staging', 'prod']
+    Description: 'Environment name'
+
+  ECRImageUri:
+    Type: String
+    Description: 'ECR image URI for the analysis container (e.g., 123456789012.dkr.ecr.us-east-1.amazonaws.com/ngs-analysis:latest)'
+
+  JobRoleArn:
+    Type: String
+    Description: 'ARN of the IAM role for Batch jobs (from infrastructure.yaml output)'
+
+  ExecutionRoleArn:
+    Type: String
+    Description: 'ARN of the IAM role for ECS task execution (ECR pull, CloudWatch logs)'
+
+  Vcpus:
+    Type: Number
+    Default: 8
+    Description: 'Number of vCPUs for the high job definition (default: 8)'
+
+  Memory:
+    Type: Number
+    Default: 62000
+    Description: 'Memory in MB for the high job definition (kept below r6a.2xlarge host RAM; default: 62000)'
+  
+  SmallVcpus:
+    Type: Number
+    Default: 8
+    Description: 'Number of vCPUs for the standard job definition (default: 8)'
+  
+  SmallMemory:
+    Type: Number
+    Default: 31000
+    Description: 'Memory in MB for the standard job definition (kept below m6a.2xlarge host RAM; default: 31000)'
+
+  HighVcpus:
+    Type: Number
+    Default: 16
+    Description: 'Number of vCPUs for the XL job definition (default: 16)'
+
+  HighMemory:
+    Type: Number
+    Default: 124001
+    Description: 'Memory in MB for the XL job definition (kept below r6a.4xlarge host RAM; default: 124000)'
+
+Resources:
+  AnalysisJobDefinition:
+    Type: AWS::Batch::JobDefinition
+    Properties:
+      JobDefinitionName: !Sub '${ProjectName}-analysis-job-def-${Environment}'
+      Type: container
+      PlatformCapabilities:
+        - EC2
+      ContainerProperties:
+        Image: !Ref ECRImageUri
+        Vcpus: !Ref Vcpus
+        Memory: !Ref Memory
+        JobRoleArn: !Ref JobRoleArn
+        ExecutionRoleArn: !Ref ExecutionRoleArn
+        Environment:
+          - Name: AWS_DEFAULT_REGION
+            Value: !Ref AWS::Region
+        Command:
+          - python
+          - /app/batch_main.py
+        LogConfiguration:
+          LogDriver: awslogs
+          Options:
+            awslogs-group: !Sub '/${ProjectName}/batch/${Environment}'
+            awslogs-region: !Ref AWS::Region
+            awslogs-stream-prefix: batch
+      RetryStrategy:
+        Attempts: 1
+      Timeout:
+        AttemptDurationSeconds: 86400
+
+  AnalysisJobDefinitionSmall:
+    Type: AWS::Batch::JobDefinition
+    Properties:
+      JobDefinitionName: !Sub '${ProjectName}-analysis-job-def-small-${Environment}'
+      Type: container
+      PlatformCapabilities:
+        - EC2
+      ContainerProperties:
+        Image: !Ref ECRImageUri
+        Vcpus: !Ref SmallVcpus
+        Memory: !Ref SmallMemory
+        JobRoleArn: !Ref JobRoleArn
+        ExecutionRoleArn: !Ref ExecutionRoleArn
+        Environment:
+          - Name: AWS_DEFAULT_REGION
+            Value: !Ref AWS::Region
+        Command:
+          - python
+          - /app/batch_main.py
+        LogConfiguration:
+          LogDriver: awslogs
+          Options:
+            awslogs-group: !Sub '/${ProjectName}/batch/${Environment}'
+            awslogs-region: !Ref AWS::Region
+            awslogs-stream-prefix: batch
+      RetryStrategy:
+        Attempts: 1
+      Timeout:
+        AttemptDurationSeconds: 86400
+
+  AnalysisJobDefinitionHigh:
+    Type: AWS::Batch::JobDefinition
+    Properties:
+      JobDefinitionName: !Sub '${ProjectName}-analysis-job-def-high-${Environment}'
+      Type: container
+      PlatformCapabilities:
+        - EC2
+      ContainerProperties:
+        Image: !Ref ECRImageUri
+        Vcpus: !Ref HighVcpus
+        Memory: !Ref HighMemory
+        JobRoleArn: !Ref JobRoleArn
+        ExecutionRoleArn: !Ref ExecutionRoleArn
+        Environment:
+          - Name: AWS_DEFAULT_REGION
+            Value: !Ref AWS::Region
+        Command:
+          - python
+          - /app/batch_main.py
+        LogConfiguration:
+          LogDriver: awslogs
+          Options:
+            awslogs-group: !Sub '/${ProjectName}/batch/${Environment}'
+            awslogs-region: !Ref AWS::Region
+            awslogs-stream-prefix: batch
+      RetryStrategy:
+        Attempts: 1
+      Timeout:
+        AttemptDurationSeconds: 86400
+
+Outputs:
+  JobDefinitionArn:
+    Description: ARN of the Batch job definition
+    Value: !Ref AnalysisJobDefinition
+    Export:
+      Name: !Sub '${ProjectName}-job-def-arn-${Environment}'
+
+  JobDefinitionName:
+    Description: Name of the Batch job definition
+    Value: !Sub '${ProjectName}-analysis-job-def-${Environment}'
+    Export:
+      Name: !Sub '${ProjectName}-job-def-name-${Environment}'
+
+  JobDefinitionSmallArn:
+    Description: ARN of the small Batch job definition
+    Value: !Ref AnalysisJobDefinitionSmall
+    Export:
+      Name: !Sub '${ProjectName}-job-def-small-arn-${Environment}'
+
+  JobDefinitionSmallName:
+    Description: Name of the small Batch job definition
+    Value: !Sub '${ProjectName}-analysis-job-def-small-${Environment}'
+    Export:
+      Name: !Sub '${ProjectName}-job-def-small-name-${Environment}'
+
+  JobDefinitionHighArn:
+    Description: ARN of the high Batch job definition
+    Value: !Ref AnalysisJobDefinitionHigh
+    Export:
+      Name: !Sub '${ProjectName}-job-def-high-arn-${Environment}'
+
+  JobDefinitionHighName:
+    Description: Name of the high Batch job definition
+    Value: !Sub '${ProjectName}-analysis-job-def-high-${Environment}'
+    Export:
+      Name: !Sub '${ProjectName}-job-def-high-name-${Environment}'
+

@@ -1,0 +1,44 @@
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# System packages, Python 3.10, and bioinformatics tools from Ubuntu packages.
+# This avoids Conda entirely and relies on apt + pip.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    software-properties-common \
+    ca-certificates \
+    curl \
+    gcc \
+    g++ \
+    make \
+    python3 \
+    python3-pip \
+    python3-venv \
+    samtools \
+    trinityrnaseq \
+    rsem \
+    ncbi-blast+ \
+    bowtie2 \
+    seqtk \
+    pigz \
+    parallel \
+    && rm -rf /var/lib/apt/lists/*
+
+# Match the command names expected by the pipeline.
+RUN ln -sf /usr/bin/python3 /usr/local/bin/python \
+    && ln -sf /usr/bin/pip3 /usr/local/bin/pip
+
+WORKDIR /app
+
+# Python deps
+COPY requirements.txt .
+RUN python -m pip install --no-cache-dir --upgrade pip \
+    && python -m pip install --no-cache-dir -r requirements.txt
+
+# Vectorlabs package and Batch adapter
+COPY vectorlabs_pipeline ./vectorlabs_pipeline
+COPY batch_main.py .
+
+ENV PYTHONPATH=/app
+
+CMD ["python", "batch_main.py"]

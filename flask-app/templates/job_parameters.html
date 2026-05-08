@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+
+{% block title %}Job Parameters - FASTQ Analysis Platform{% endblock %}
+
+{% block content %}
+<h1 class="mb-4">Job Parameters</h1>
+
+<div class="card mb-3">
+    <div class="card-body">
+        <p class="mb-1"><strong>Job ID:</strong> <code>{{ job.get('job_id', 'N/A') }}</code></p>
+        <p class="mb-1"><strong>Analysis ID:</strong> <code>{{ job.get('analysis_id', 'N/A') }}</code></p>
+        <p class="mb-1"><strong>Sample ID:</strong> <code>{{ job.get('sample_id', 'N/A') }}</code></p>
+        <p class="mb-0"><strong>Status:</strong> <span class="status-badge status-{{ job.get('status', 'queued') }}">{{ job.get('status', 'queued') }}</span></p>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-header">
+        <h5 class="mb-0">Submitted Parameters (JSON)</h5>
+    </div>
+    <div class="card-body">
+        <pre class="bg-light p-3 border rounded mb-0" style="white-space: pre-wrap;">{{ parameters_json }}</pre>
+    </div>
+</div>
+
+<div class="mt-3">
+    <a href="{{ request.referrer or url_for('jobs_list') }}" class="btn btn-secondary">
+        <i class="bi bi-arrow-left"></i> Back
+    </a>
+</div>
+{% endblock %}

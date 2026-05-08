@@ -1,0 +1,7 @@
+#Name	Read Depth	Iterations	TimeAllowed (s)	Is Default Profile?
+Pt	10000	1	1800
+P1	100000	3	10800	*
+P2	500000	2	36000
+P3	25%	1	86400
+P4	100%	10	86400
+PC	100%	1	172800

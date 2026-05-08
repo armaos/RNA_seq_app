@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+
+{% block title %}Register Sample - FASTQ Analysis Platform{% endblock %}
+
+{% block content %}
+<nav aria-label="breadcrumb">
+    <ol class="breadcrumb">
+        <li class="breadcrumb-item"><a href="{{ url_for('index') }}">Dashboard</a></li>
+        <li class="breadcrumb-item"><a href="{{ url_for('project_detail', project_id=project.project_id) }}">{{ project.project_id }}</a></li>
+        <li class="breadcrumb-item active">Register Sample</li>
+    </ol>
+</nav>
+
+<h1 class="mb-4">Register New Sample</h1>
+
+<div class="row">
+    <div class="col-md-8">
+        <div class="card">
+            <div class="card-header">
+                <h5 class="mb-0">Sample Information</h5>
+            </div>
+            <div class="card-body">
+                <form method="POST" action="{{ url_for('register_sample', project_id=project.project_id) }}">
+                    <div class="mb-3">
+                        <label for="sample_name" class="form-label">Sample Name <span class="text-danger">*</span></label>
+                        <input type="text" class="form-control" id="sample_name" name="sample_name" required>
+                        <small class="form-text text-muted">A descriptive name for this sample</small>
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="r1_fastq_path" class="form-label">R1 FASTQ File <span class="text-danger">*</span></label>
+                        <select class="form-select" id="r1_fastq_path" name="r1_fastq_path" required>
+                            <option value="">Select R1 FASTQ file...</option>
+                            {% for file in fastq_files %}
+                            <option value="{{ file }}">{{ file.split('/')[-1] }}</option>
+                            {% endfor %}
+                        </select>
+                        <small class="form-text text-muted">Required: First read pair FASTQ file (you can select any file)</small>
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="r2_fastq_path" class="form-label">R2 FASTQ File (Optional)</label>
+                        <select class="form-select" id="r2_fastq_path" name="r2_fastq_path">
+                            <option value="">None (R1 only)</option>
+                            {% for file in fastq_files %}
+                            <option value="{{ file }}">{{ file.split('/')[-1] }}</option>
+                            {% endfor %}
+                        </select>
+                        <small class="form-text text-muted">Optional: Second read pair FASTQ file (you can select any file)</small>
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="metadata" class="form-label">Metadata (JSON)</label>
+                        <textarea class="form-control" id="metadata" name="metadata" rows="4" 
+                                  placeholder='{"key": "value"}'></textarea>
+                        <small class="form-text text-muted">Optional: Additional metadata as JSON</small>
+                    </div>
+
+                    <div class="d-grid gap-2 d-md-flex justify-content-md-end">
+                        <a href="{{ url_for('project_detail', project_id=project.project_id) }}" 
+                           class="btn btn-secondary">Cancel</a>
+                        <button type="submit" class="btn btn-primary">
+                            <i class="bi bi-check-circle"></i> Register Sample
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+

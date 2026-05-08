@@ -1,0 +1,62 @@
+[
+    {
+        "OutputKey": "ResultsBucketName",
+        "OutputValue": "ngs-platform-results-prod",
+        "Description": "Name of the results S3 bucket",
+        "ExportName": "ngs-platform-results-bucket-prod"
+    },
+    {
+        "OutputKey": "ProjectsTableName",
+        "OutputValue": "ngs-platform-projects-prod",
+        "Description": "Name of the Projects DynamoDB table",
+        "ExportName": "ngs-platform-projects-table-prod"
+    },
+    {
+        "OutputKey": "SamplesTableName",
+        "OutputValue": "ngs-platform-samples-prod",
+        "Description": "Name of the Samples DynamoDB table",
+        "ExportName": "ngs-platform-samples-table-prod"
+    },
+    {
+        "OutputKey": "AnalysisJobsTableName",
+        "OutputValue": "ngs-platform-analysis-jobs-prod",
+        "Description": "Name of the AnalysisJobs DynamoDB table",
+        "ExportName": "ngs-platform-analysis-jobs-table-prod"
+    },
+    {
+        "OutputKey": "BatchJobQueueName",
+        "OutputValue": "arn:aws:batch:us-east-1:061709504811:job-queue/ngs-platform-job-queue-prod",
+        "Description": "Name of the Batch job queue",
+        "ExportName": "ngs-platform-batch-queue-name-prod"
+    },
+    {
+        "OutputKey": "FlaskAppRoleArn",
+        "OutputValue": "arn:aws:iam::061709504811:role/ngs-platform-flask-app-role-prod",
+        "Description": "ARN of the Flask app IAM role",
+        "ExportName": "ngs-platform-flask-role-arn-prod"
+    },
+    {
+        "OutputKey": "BatchJobQueueNameOut",
+        "OutputValue": "arn:aws:batch:us-east-1:061709504811:job-queue/ngs-platform-job-queue-prod",
+        "Description": "Name of the Batch job queue",
+        "ExportName": "ngs-platform-batch-queue-prod"
+    },
+    {
+        "OutputKey": "UploadsBucketName",
+        "OutputValue": "ngs-platform-uploads-prod",
+        "Description": "Name of the uploads S3 bucket",
+        "ExportName": "ngs-platform-uploads-bucket-prod"
+    },
+    {
+        "OutputKey": "DefaultVPCId",
+        "OutputValue": "vpc-f190428b",
+        "Description": "Default VPC ID used",
+        "ExportName": "ngs-platform-vpc-id-prod"
+    },
+    {
+        "OutputKey": "BatchJobRoleArn",
+        "OutputValue": "arn:aws:iam::061709504811:role/ngs-platform-batch-job-role-prod",
+        "Description": "ARN of the Batch job IAM role",
+        "ExportName": "ngs-platform-batch-job-role-arn-prod"
+    }
+]

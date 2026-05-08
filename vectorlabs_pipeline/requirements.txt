@@ -1,0 +1,13 @@
+# Python dependencies (pip install -r requirements.txt)
+biopython>=1.81
+click>=8.1
+pyyaml>=6.0
+
+# External tools (must be in PATH)
+# Trinity (RNA-Seq assembler)
+# RSEM (rsem-prepare-reference, rsem-calculate-expression)
+# BLAST+ (makeblastdb, tblastn, blastx)
+# seqtk (FASTQ filtering)
+# bowtie2 (required by RSEM)
+# pigz (optional, falls back to gzip)
+# GNU parallel (optional, speeds up BLASTX)

@@ -1,0 +1,9 @@
+# Legacy test pipeline (not used in image)
+main.py
+analysis/
+example_sample_*.fastq
+README.md
+__pycache__/
+*.pyc
+.git
+.dockerignore

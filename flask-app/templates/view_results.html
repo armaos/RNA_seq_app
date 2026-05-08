@@ -1,0 +1,625 @@
+{% extends "base.html" %}
+
+{% block title %}Results - FASTQ Analysis Platform{% endblock %}
+
+{% block content %}
+<nav aria-label="breadcrumb">
+    <ol class="breadcrumb">
+        <li class="breadcrumb-item"><a href="{{ url_for('index') }}">Dashboard</a></li>
+        <li class="breadcrumb-item"><a href="{{ url_for('project_detail', project_id=sample.project_id) }}">{{ sample.project_id }}</a></li>
+        <li class="breadcrumb-item"><a href="{{ url_for('sample_detail', sample_id=sample.sample_id) }}">{{ sample.sample_name }}</a></li>
+        <li class="breadcrumb-item active">Results (Run {{ job.run_number }})</li>
+    </ol>
+</nav>
+
+<h1 class="mb-4">Analysis Results: {{ sample.sample_name }} - Run {{ job.run_number }}</h1>
+
+<div class="row mb-4">
+    <div class="col-md-6">
+        <div class="card">
+            <div class="card-header">
+                <h5 class="mb-0">Job Information</h5>
+            </div>
+            <div class="card-body">
+                <p><strong>Job ID:</strong> <code>{{ job.job_id }}</code></p>
+                <p><strong>Analysis ID:</strong> <code>{{ job.analysis_id }}</code></p>
+                <p><strong>Sample ID:</strong> <code>{{ job.sample_id }}</code></p>
+                <p><strong>Status:</strong> 
+                    <span class="status-badge status-{{ job.get('status', 'queued') }}">
+                        {{ job.get('status', 'queued') }}
+                    </span>
+                </p>
+                {% if job.get('batch_status_raw') %}
+                <p><strong>Batch Status:</strong> <code>{{ job.get('batch_status_raw') }}</code></p>
+                {% endif %}
+                {% if job.get('status') == 'failed' and (job.get('batch_status_reason') or job.get('error_message')) %}
+                <div class="alert alert-danger py-2">
+                    <strong>Failure Reason:</strong>
+                    {{ job.get('batch_status_reason') or job.get('error_message') }}
+                    {% if job.get('batch_status_reason') and job.get('error_message') and job.get('batch_status_reason') != job.get('error_message') %}
+                    <div class="small mt-1"><strong>Recorded error:</strong> {{ job.get('error_message') }}</div>
+                    {% endif %}
+                </div>
+                {% endif %}
+                <p><strong>Submitted:</strong> {{ job.get('submitted_at', 'N/A')[:19] }}</p>
+                {% if job.get('started_at') %}
+                <p><strong>Started:</strong> {{ job.started_at[:19] }}</p>
+                {% endif %}
+                {% if job.get('completed_at') %}
+                <p><strong>Completed:</strong> {{ job.completed_at[:19] }}</p>
+                {% endif %}
+                <p><strong>Results Path:</strong> <code>{{ job.s3_results_path }}</code></p>
+                {% if job.get('step_progress') %}
+                <p><strong>Step Progress:</strong>
+                    {% set progress = job.step_progress %}
+                    <span class="badge bg-info">{{ progress.completed_steps }}/{{ progress.total_steps }} {{ progress_unit_for_job(job) }} completed</span>
+                </p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+    <div class="col-md-6">
+        <div class="card">
+            <div class="card-header">
+                <h5 class="mb-0">Re-run Analysis</h5>
+            </div>
+            <div class="card-body">
+                <form method="POST" action="{{ url_for('rerun_analysis', analysis_id=job.analysis_id, sample_id=job.sample_id, run_number=job.run_number) }}" id="rerun-form">
+                    {% if not job_definition_options %}
+                    <input type="hidden" name="job_definition" id="job_definition" value="{{ default_job_definition }}">
+                    {% endif %}
+                    {% if job_definition_limits %}
+                    <div id="compute-limit-summary" class="small text-muted mb-3"></div>
+                    {% endif %}
+                    {% if job_definition_options %}
+                    <div class="mb-3">
+                        <label for="job_definition" class="form-label">Compute Size</label>
+                        <select class="form-select" id="job_definition" name="job_definition" required>
+                            {% for option in job_definition_options %}
+                            <option value="{{ option.name }}" {% if option.name == default_job_definition %}selected{% endif %}>
+                                {{ option.label }} ({{ option.vcpus }} vCPU / {{ (option.memory / 1024) | round(1) }} GB)
+                            </option>
+                            {% endfor %}
+                        </select>
+                        <small class="form-text text-muted">Select the Batch job definition for this re-run.</small>
+                    </div>
+                    {% endif %}
+                    <div class="mb-3">
+                        <label for="profile_selector" class="form-label">Pipeline Profile</label>
+                        <select class="form-select" id="profile_selector">
+                            <option value="none">none (standard 4-step)</option>
+                            <option value="P1">P1</option>
+                            <option value="P2">P2</option>
+                            <option value="P3">P3</option>
+                            <option value="P4">P4</option>
+                            <option value="Pt">Pt</option>
+                            <option value="PC">PC</option>
+                        </select>
+                        <small class="form-text text-muted">
+                            Choose <code>none</code> for standard mode, or a profile to enable profile workflow.
+                        </small>
+                    </div>
+                    <input type="hidden" name="start_from_step" id="start_from_step_post" value="1">
+                    <div class="mb-3" id="start_from_step_standard_block">
+                        <label for="start_from_step_select" class="form-label">Start From Step</label>
+                        <select class="form-select" id="start_from_step_select">
+                            <option value="1" {% if max_rerun_step == 1 %}selected{% endif %}>Step 1 (Trinity)</option>
+                            <option value="2" {% if max_rerun_step == 2 %}selected{% endif %} {% if max_rerun_step < 2 %}disabled{% endif %}>Step 2 (RSEM)</option>
+                            <option value="3" {% if max_rerun_step == 3 %}selected{% endif %} {% if max_rerun_step < 3 %}disabled{% endif %}>Step 3 (BLAST filter)</option>
+                            <option value="4" {% if max_rerun_step == 4 %}selected{% endif %} {% if max_rerun_step < 4 %}disabled{% endif %}>Step 4 (Chains + Summary)</option>
+                        </select>
+                        <small class="form-text text-muted">
+                            Select which step to start from. Available up to Step {{ max_rerun_step }} based on completed checkpoints.
+                        </small>
+                    </div>
+                    <div class="mb-3 d-none" id="start_from_step_profile_block">
+                        <label for="start_from_step_profile_select" class="form-label">Profile Re-run Mode</label>
+                        <select class="form-select" id="start_from_step_profile_select">
+                            <option value="1">From scratch (filter_reads -> cut_fastq -> iterate_pipeline -> coalesce_results)</option>
+                            <option value="3">From iterate_pipeline (skip read filtering/resampling)</option>
+                        </select>
+                        <small class="form-text text-muted">
+                            Profile reruns support only a full restart or restarting from <code>iterate_pipeline</code>.
+                        </small>
+                    </div>
+                    <div class="mb-3">
+                        <label for="custom_parameters" class="form-label">Analysis Parameters (JSON)</label>
+                        <div class="alert alert-info mb-2">
+                            <i class="bi bi-info-circle"></i> <strong>Current Parameters:</strong> Parameters from this run are pre-filled. You can modify them.
+                        </div>
+                        <textarea class="form-control font-monospace" id="custom_parameters" name="custom_parameters" rows="10" 
+                                  required>{{ current_parameters }}</textarea>
+                        <small class="form-text text-muted">
+                            Edit the JSON parameters above. Current values are pre-filled. Optional for profile runs: set <code>"trinity_iterations": 5</code> to override the selected profile's default iteration count.
+                        </small>
+                        <div class="mt-2">
+                            <button type="button" class="btn btn-sm btn-outline-secondary" onclick="resetToDefaults()">
+                                <i class="bi bi-arrow-counterclockwise"></i> Reset to Defaults
+                            </button>
+                            <button type="button" class="btn btn-sm btn-outline-info" onclick="loadCurrentParams()">
+                                <i class="bi bi-arrow-clockwise"></i> Restore Current
+                            </button>
+                        </div>
+                    </div>
+                    <div id="validation-error" class="alert alert-danger d-none mb-3" role="alert">
+                        <i class="bi bi-exclamation-triangle"></i> <span id="validation-error-text"></span>
+                    </div>
+                    <div id="validation-warning" class="alert alert-warning d-none mb-3" role="alert">
+                        <i class="bi bi-exclamation-circle"></i> <span id="validation-warning-text"></span>
+                    </div>
+                    <button type="submit" id="rerun-button" class="btn btn-primary" disabled>
+                        <i class="bi bi-arrow-repeat"></i> Re-run Analysis
+                    </button>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+
+<h2 class="mb-3">Result Files</h2>
+{% if result_files %}
+    <div class="table-responsive">
+        <table class="table table-striped">
+            <thead>
+                <tr>
+                    <th>File Name</th>
+                    <th>Size</th>
+                    <th>Last Modified</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for file in result_files %}
+                <tr>
+                    <td><code>{{ file.Key.replace(results_path, '') }}</code></td>
+                    <td>{{ "%.2f"|format(file.Size / 1024 / 1024) }} MB</td>
+                    <td>{{ file.LastModified.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+                    <td>
+                        <a href="{{ url_for('download_file', bucket=results_bucket, key=file.Key) }}" 
+                           class="btn btn-sm btn-primary" target="_blank">
+                            <i class="bi bi-download"></i> Download
+                        </a>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+{% else %}
+    <div class="alert alert-info">
+        <i class="bi bi-info-circle"></i> No result files found yet. The analysis may still be running.
+    </div>
+{% endif %}
+
+<script>
+const defaultParameters = {{ default_parameters | safe }};
+const currentParameters = {{ current_parameters | safe }};
+const originalParams = {{ current_parameters | safe }};
+const originalRunIsProfile = {{ 'true' if original_run_is_profile else 'false' }};
+const jobDefinitionLimits = {{ job_definition_limits | tojson | safe }};
+
+function withUiOnlyProfileKeysRemoved(params) {
+    const cleaned = { ...(params || {}) };
+    delete cleaned.profile_mode;
+    delete cleaned.profile_name;
+    return cleaned;
+}
+
+// Expected parameter types (Vectorlabs pipeline)
+const parameterTypes = {
+    "trinity_threads": "number",
+    "trinity_max_memory": "string",
+    "trinity_heap_space": "string",
+    "rsem_threads": "number",
+    "blast_threads": "number",
+    "blast_max_hits": "number",
+    "blast_evalue": "string",
+    "trinity_iterations": "number",
+    "profile_mode": "string",
+    "profile_name": "string"
+};
+
+const profileSelector = document.getElementById('profile_selector');
+const PROFILE_VALUES = new Set(['Pt', 'P1', 'P2', 'P3', 'P4', 'PC']);
+const PROFILE_DEFAULT_ITERATIONS = {
+    Pt: 1,
+    P1: 3,
+    P2: 2,
+    P3: 1,
+    P4: 10,
+    PC: 1
+};
+
+function syncTrinityIterationsInEditor(forceDefault = false) {
+    const textarea = document.getElementById('custom_parameters');
+    if (!textarea) return;
+    let params = {};
+    try {
+        params = JSON.parse(textarea.value || '{}');
+    } catch (e) {
+        params = {};
+    }
+    params = withUiOnlyProfileKeysRemoved(params);
+    if (params.trinity_iterations === undefined && params.profile_iterations !== undefined) {
+        params.trinity_iterations = params.profile_iterations;
+    }
+    delete params.profile_iterations;
+    const selected = profileSelector ? (profileSelector.value || 'none') : 'none';
+    if (selected === 'none') {
+        delete params.trinity_iterations;
+    } else {
+        const defaultIterations = PROFILE_DEFAULT_ITERATIONS[selected] || 3;
+        if (forceDefault || params.trinity_iterations === undefined) {
+            params.trinity_iterations = defaultIterations;
+        }
+    }
+    textarea.value = JSON.stringify(params, null, 2);
+}
+
+function parseMemoryToMb(s) {
+    if (s === null || s === undefined || s === '') return null;
+    if (typeof s === 'number') return s;
+    const str = String(s).trim().replace(/\s/g, '');
+    const m = str.match(/^(\d+(?:\.\d+)?)\s*([A-Za-z]*)$/);
+    if (!m) return null;
+    const num = parseFloat(m[1]);
+    let u = (m[2] || 'M').toUpperCase();
+    if (u === '' || u === 'M' || u === 'MB' || u === 'MIB' || u === 'MI') return num;
+    if (u === 'G' || u === 'GB' || u === 'GIB' || u === 'GI') return num * 1024;
+    if (u === 'T' || u === 'TB' || u === 'TIB' || u === 'TI') return num * 1024 * 1024;
+    return null;
+}
+
+function getSelectedComputeLimits() {
+    const sel = document.getElementById('job_definition');
+    let name = null;
+    if (sel && sel.value) name = sel.value;
+    else if (jobDefinitionLimits && jobDefinitionLimits.length) name = jobDefinitionLimits[0].name;
+    const lim = (jobDefinitionLimits || []).find((x) => x.name === name);
+    return lim || (jobDefinitionLimits && jobDefinitionLimits[0]) || null;
+}
+
+function updateComputeLimitSummary() {
+    const el = document.getElementById('compute-limit-summary');
+    if (!el) return;
+    const lim = getSelectedComputeLimits();
+    if (!lim) {
+        el.textContent = '';
+        return;
+    }
+    const gib = (lim.memory_mb / 1024).toFixed(1);
+    const safeThreads = Math.max(1, lim.vcpus - 1);
+    el.textContent = `For ${lim.label}: max ${lim.vcpus} for trinity_threads, rsem_threads, and blast_threads; trinity_max_memory and trinity_heap_space must each be ≤ ${lim.memory_mb} MiB (~${gib} GiB). Recommended: keep thread values below the max (e.g. ${safeThreads}) to reduce execution errors from thread creation/resource pressure.`;
+}
+
+function validateComputeAgainstSelection(params) {
+    const lim = getSelectedComputeLimits();
+    if (!lim) return [];
+    const errs = [];
+    const v = lim.vcpus;
+    const mem = lim.memory_mb;
+    ['trinity_threads', 'rsem_threads', 'blast_threads'].forEach((k) => {
+        if (params[k] === undefined || params[k] === null) return;
+        const n = Number(params[k]);
+        if (!Number.isFinite(n)) return;
+        if (n > v) {
+            errs.push(`${k} (${n}) must be ≤ ${v} (selected compute: ${lim.label}).`);
+        }
+    });
+    ['trinity_max_memory', 'trinity_heap_space'].forEach((k) => {
+        if (params[k] === undefined || params[k] === null) return;
+        const mb = parseMemoryToMb(params[k]);
+        if (mb === null) {
+            errs.push(`${k} must be a memory string like "20G" or "${mem}M".`);
+            return;
+        }
+        if (mb > mem) {
+            errs.push(`${k} (${String(params[k])}) exceeds ${mem} MiB for ${lim.label}.`);
+        }
+    });
+    return errs;
+}
+
+function advisoryWarningsForCompute(params) {
+    const lim = getSelectedComputeLimits();
+    if (!lim) return [];
+    const warns = [];
+    const v = lim.vcpus;
+    ['trinity_threads', 'rsem_threads', 'blast_threads'].forEach((k) => {
+        if (params[k] === undefined || params[k] === null) return;
+        const n = Number(params[k]);
+        if (!Number.isFinite(n)) return;
+        if (n === v) {
+            warns.push(`${k} is set to ${v}/${v} on ${lim.label}. This can increase thread/resource errors; consider ${Math.max(1, v - 1)} for stability.`);
+        }
+    });
+    return warns;
+}
+
+function isProfileRerunMode() {
+    if (originalRunIsProfile) {
+        return true;
+    }
+    if (profileSelector && profileSelector.value !== 'none') {
+        return true;
+    }
+    return false;
+}
+
+/** Sync hidden start_from_step POST field and show the correct selector. */
+function syncStartFromStepUi() {
+    const hidden = document.getElementById('start_from_step_post');
+    const standardSel = document.getElementById('start_from_step_select');
+    const profileSel = document.getElementById('start_from_step_profile_select');
+    const standardBlock = document.getElementById('start_from_step_standard_block');
+    const profileBlock = document.getElementById('start_from_step_profile_block');
+    if (!hidden) {
+        return;
+    }
+    if (isProfileRerunMode()) {
+        hidden.value = profileSel ? profileSel.value : '1';
+        if (standardBlock) {
+            standardBlock.classList.add('d-none');
+        }
+        if (profileBlock) {
+            profileBlock.classList.remove('d-none');
+        }
+    } else {
+        if (profileBlock) {
+            profileBlock.classList.add('d-none');
+        }
+        if (standardBlock) {
+            standardBlock.classList.remove('d-none');
+        }
+        if (standardSel) {
+            hidden.value = standardSel.value;
+        }
+    }
+}
+
+function inferProfileSelectionFromParams(params) {
+    const pmRaw = params ? params.profile_mode : null;
+    const pm = String(pmRaw || 'none').toLowerCase();
+    if (pm === 'profile') {
+        const pname = String((params && params.profile_name) || 'P1');
+        return PROFILE_VALUES.has(pname) ? pname : 'P1';
+    }
+    if (PROFILE_VALUES.has(String(pmRaw))) {
+        return String(pmRaw);
+    }
+    return 'none';
+}
+
+function resetToDefaults() {
+    if (confirm('Reset parameters to default values? Your current changes will be lost.')) {
+        document.getElementById('custom_parameters').value = JSON.stringify(withUiOnlyProfileKeysRemoved(defaultParameters), null, 2);
+        if (profileSelector) {
+            profileSelector.value = inferProfileSelectionFromParams(defaultParameters);
+        }
+        syncTrinityIterationsInEditor(false);
+        validateParameters(); // Re-validate after reset
+        syncStartFromStepUi();
+    }
+}
+
+function loadCurrentParams() {
+    if (confirm('Restore original parameters from this run? Your current changes will be lost.')) {
+        document.getElementById('custom_parameters').value = JSON.stringify(withUiOnlyProfileKeysRemoved(originalParams), null, 2);
+        if (profileSelector) {
+            profileSelector.value = inferProfileSelectionFromParams(originalParams);
+        }
+        syncTrinityIterationsInEditor(false);
+        validateParameters(); // Re-validate after restore
+        syncStartFromStepUi();
+    }
+}
+
+function validateParameters() {
+    const paramsText = document.getElementById('custom_parameters').value.trim();
+    const errorDiv = document.getElementById('validation-error');
+    const errorText = document.getElementById('validation-error-text');
+    const warningDiv = document.getElementById('validation-warning');
+    const warningText = document.getElementById('validation-warning-text');
+    const rerunButton = document.getElementById('rerun-button');
+    
+    // Hide error by default
+    errorDiv.classList.add('d-none');
+    warningDiv.classList.add('d-none');
+    rerunButton.disabled = true;
+    
+    if (!paramsText) {
+        errorText.textContent = 'Parameters cannot be empty.';
+        errorDiv.classList.remove('d-none');
+        return false;
+    }
+    
+    // Validate JSON syntax
+    let params;
+    try {
+        params = JSON.parse(paramsText);
+    } catch (err) {
+        errorText.textContent = `Invalid JSON syntax: ${err.message}`;
+        errorDiv.classList.remove('d-none');
+        return false;
+    }
+    
+    if (typeof params !== 'object' || params === null || Array.isArray(params)) {
+        errorText.textContent = 'Parameters must be a JSON object.';
+        errorDiv.classList.remove('d-none');
+        return false;
+    }
+    
+    // Validate parameter types
+    const errors = [];
+    for (const [key, value] of Object.entries(params)) {
+        if (key in parameterTypes) {
+            const expectedType = parameterTypes[key];
+            const actualType = typeof value;
+            
+            // Special check for numbers (NaN is also typeof 'number')
+            if (expectedType === 'number') {
+                if (actualType !== 'number' || isNaN(value) || !isFinite(value)) {
+                    errors.push(`"${key}" must be a valid number (got: ${JSON.stringify(value)})`);
+                }
+            } else if (actualType !== expectedType) {
+                errors.push(`"${key}" must be a ${expectedType} (got: ${actualType})`);
+            }
+        }
+        // Allow extra parameters, but warn if they're not in the expected list
+    }
+    
+    if (errors.length > 0) {
+        errorText.textContent = 'Parameter type errors:\n' + errors.join('\n');
+        errorDiv.classList.remove('d-none');
+        updateComputeLimitSummary();
+        return false;
+    }
+
+    const computeErrs = validateComputeAgainstSelection(params);
+    if (computeErrs.length > 0) {
+        errorText.textContent = 'Selected compute size limits:\n' + computeErrs.join('\n');
+        errorDiv.classList.remove('d-none');
+        updateComputeLimitSummary();
+        return false;
+    }
+
+    if (params.trinity_iterations !== undefined) {
+        const n = Number(params.trinity_iterations);
+        if (!Number.isInteger(n) || n < 1) {
+            errorText.textContent = '"trinity_iterations" must be an integer greater than or equal to 1.';
+            errorDiv.classList.remove('d-none');
+            updateComputeLimitSummary();
+            return false;
+        }
+    }
+    
+    // Validation passed
+    errorDiv.classList.add('d-none');
+    rerunButton.disabled = false;
+    const advisories = advisoryWarningsForCompute(params);
+    if (advisories.length > 0) {
+        warningText.textContent = advisories.join(' ');
+        warningDiv.classList.remove('d-none');
+    } else {
+        warningDiv.classList.add('d-none');
+    }
+    updateComputeLimitSummary();
+    return true;
+}
+
+// Validate on input change
+document.getElementById('custom_parameters').addEventListener('input', () => {
+    validateParameters();
+});
+
+// Validate on form submit (double-check and confirm)
+const rerunForm = document.getElementById('rerun-form');
+const rerunButton = document.getElementById('rerun-button');
+let isRerunSubmitting = false;
+
+function freezeRerunForm() {
+    if (isRerunSubmitting) {
+        return;
+    }
+    isRerunSubmitting = true;
+
+    // Do NOT disable textarea/select because disabled fields are not submitted.
+    // Only freeze non-submit controls while keeping form values available for POST.
+    rerunForm.querySelectorAll('textarea').forEach((el) => {
+        el.setAttribute('readonly', 'readonly');
+    });
+    rerunForm.querySelectorAll('button[type="button"]').forEach((el) => {
+        el.disabled = true;
+    });
+
+    // Show submitting state on primary action.
+    rerunButton.disabled = true;
+    rerunButton.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>Submitting...';
+}
+
+rerunForm.addEventListener('submit', function(e) {
+    if (isRerunSubmitting) {
+        e.preventDefault();
+        return false;
+    }
+
+    if (!validateParameters()) {
+        e.preventDefault();
+        return false;
+    }
+
+    syncStartFromStepUi();
+
+    // Enforce profile controls from dropdown only.
+    try {
+        const raw = JSON.parse(document.getElementById('custom_parameters').value || '{}');
+        const params = withUiOnlyProfileKeysRemoved(raw);
+        const selected = profileSelector ? (profileSelector.value || 'none') : 'none';
+        if (selected === 'none') {
+            params.profile_mode = 'none';
+        } else {
+            params.profile_mode = 'profile';
+            params.profile_name = selected;
+        }
+        document.getElementById('custom_parameters').value = JSON.stringify(params, null, 2);
+    } catch (err) {
+        e.preventDefault();
+        return false;
+    }
+    
+    // Confirm re-run
+    const startStep = document.getElementById('start_from_step_post').value;
+    const confirmMsg = isProfileRerunMode()
+        ? (
+            startStep === '3'
+                ? 'This will create a new profile re-run starting from iterate_pipeline and skipping read filtering/resampling.\n\nContinue?'
+                : 'This will create a new profile re-run from scratch.\n\nContinue?'
+        )
+        : `This will create a new analysis run starting from Step ${startStep}.\n\nContinue?`;
+    if (!confirm(confirmMsg)) {
+        e.preventDefault();
+        return false;
+    }
+
+    freezeRerunForm();
+});
+
+// Initial validation
+document.getElementById('custom_parameters').value = JSON.stringify(withUiOnlyProfileKeysRemoved(currentParameters), null, 2);
+if (profileSelector) {
+    profileSelector.value = inferProfileSelectionFromParams(currentParameters);
+}
+syncTrinityIterationsInEditor(false);
+validateParameters();
+syncStartFromStepUi();
+
+const startFromStepSelect = document.getElementById('start_from_step_select');
+if (startFromStepSelect) {
+    startFromStepSelect.addEventListener('change', () => {
+        syncStartFromStepUi();
+    });
+}
+
+const startFromStepProfileSelect = document.getElementById('start_from_step_profile_select');
+if (startFromStepProfileSelect) {
+    startFromStepProfileSelect.addEventListener('change', () => {
+        syncStartFromStepUi();
+    });
+}
+
+if (profileSelector) {
+    profileSelector.addEventListener('change', () => {
+        syncTrinityIterationsInEditor(true);
+        validateParameters();
+        syncStartFromStepUi();
+    });
+}
+
+const jobDefSelectRerun = document.getElementById('job_definition');
+if (jobDefSelectRerun) {
+    jobDefSelectRerun.addEventListener('change', () => validateParameters());
+}
+updateComputeLimitSummary();
+</script>
+{% endblock %}
+

@@ -1,0 +1,248 @@
+{% extends "base.html" %}
+
+{% block title %}{{ project.project_id }} - FASTQ Analysis Platform{% endblock %}
+
+{% block content %}
+<nav aria-label="breadcrumb">
+    <ol class="breadcrumb">
+        <li class="breadcrumb-item"><a href="{{ url_for('index') }}">Dashboard</a></li>
+        <li class="breadcrumb-item active">{{ project.project_id }}</li>
+    </ol>
+</nav>
+
+<h1 class="mb-4">{{ project.get('project_name', project.project_id) }}</h1>
+
+<div class="row mb-4">
+    <div class="col-md-6">
+        <div class="card">
+            <div class="card-header">
+                <h5 class="mb-0">Project Information</h5>
+            </div>
+            <div class="card-body">
+                <p><strong>Project ID:</strong> <code>{{ project.project_id }}</code></p>
+                <p><strong>Status:</strong> 
+                    <span class="status-badge status-{{ project.get('status', 'active') }}">
+                        {{ project.get('status', 'active') }}
+                    </span>
+                </p>
+                <p><strong>Created:</strong> {{ project.get('created_at', 'N/A') }}</p>
+                {% if project.get('description') %}
+                <p><strong>Description:</strong> {{ project.description }}</p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+    <div class="col-md-6">
+        <div class="card">
+            <div class="card-header">
+                <h5 class="mb-0">Actions</h5>
+            </div>
+            <div class="card-body">
+                <a href="{{ url_for('register_sample', project_id=project.project_id) }}" 
+                   class="btn btn-primary">
+                    <i class="bi bi-plus-circle"></i> Register New Sample
+                </a>
+                {% if session.get('user_role') == 'admin' %}
+                <form method="POST" action="{{ url_for('delete_project', project_id=project.project_id) }}" 
+                      style="display: inline; margin-left: 10px;"
+                      onsubmit="return confirm('Are you sure you want to delete this project? This will also delete all associated samples, jobs, and S3 files. This action cannot be undone.');">
+                    <button type="submit" class="btn btn-danger">
+                        <i class="bi bi-trash"></i> Delete Project
+                    </button>
+                </form>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="card mb-4">
+    <div class="card-header bg-info text-white" style="cursor: pointer;" data-bs-toggle="collapse" data-bs-target="#uploadInstructions" aria-expanded="false" aria-controls="uploadInstructions">
+        <h5 class="mb-0">
+            <i class="bi bi-info-circle"></i> How to Upload a New Dataset
+            <i class="bi bi-chevron-up float-end" id="uploadInstructionsIcon"></i>
+        </h5>
+    </div>
+    <div class="collapse" id="uploadInstructions">
+        <div class="card-body">
+        <p class="mb-3">Follow these steps to upload and register a new dataset for this project:</p>
+        <ol class="mb-0">
+            <li class="mb-2">
+                <strong>Upload FASTQ files:</strong>
+                <ul>
+                    <li>Bucket: <code>{{ uploads_bucket }}</code></li>
+                    <li>Files should be uploaded to: <code>{{ project.project_id }}/input/</code> prefix</li>
+                    <li>Full S3 path example: <code>s3://{{ uploads_bucket }}/{{ project.project_id }}/input/sample_R1.fastq.gz</code></li>
+                    <li>Supported formats: <code>.fastq</code>, <code>.fastq.gz</code>, <code>.fq</code>, <code>.fq.gz</code></li>
+                </ul>
+                
+                <div class="mt-3">
+                    <strong>Option 1: Upload via SFTP (Recommended for external labs)</strong>
+                    <div class="bg-light p-3 rounded mt-2">
+                        <p class="mb-2"><strong>SFTP Connection Details:</strong></p>
+                        <ul class="mb-3">
+                            <li><strong>Server:</strong> <span class="text-muted">Contact your administrator for SFTP server endpoint</span></li>
+                            <li><strong>Port:</strong> 22 (default SFTP port)</li>
+                            <li><strong>Username:</strong> <span class="text-muted">Provided by administrator</span></li>
+                            <li><strong>Authentication:</strong> SSH key or password (as configured)</li>
+                        </ul>
+                        
+                        <p class="mb-2"><strong>Using SFTP Client (FileZilla, WinSCP, etc.):</strong></p>
+                        <ol class="mb-3">
+                            <li>Connect to the SFTP server using your credentials</li>
+                            <li>Navigate to: <code>/{{ project.project_id }}/input/</code></li>
+                            <li>Upload your FASTQ files to this directory</li>
+                            <li>Files will automatically appear in S3 at: <code>s3://{{ uploads_bucket }}/{{ project.project_id }}/input/</code></li>
+                        </ol>
+                        
+                        <p class="mb-2"><strong>Using Command Line SFTP:</strong></p>
+                        <pre class="mb-3"><code># Connect to SFTP server
+sftp username@sftp-server-endpoint
+
+# Navigate to project directory
+cd {{ project.project_id }}/input
+
+# Upload single file
+put /local/path/to/file_R1.fastq.gz
+
+# Upload multiple files
+put /local/path/to/*.fastq.gz
+
+# Verify upload
+ls
+
+# Exit
+exit</code></pre>
+                        
+                        <p class="mb-0"><strong>Note:</strong> If you don't have SFTP credentials, contact your administrator to set up an SFTP user account for this project.</p>
+                    </div>
+                </div>
+                
+                <div class="mt-3">
+                    <strong>Option 2: Upload via AWS CLI</strong>
+                    <div class="bg-light p-3 rounded mt-2">
+                        <p class="mb-2"><strong>Upload a single file:</strong></p>
+                        <pre class="mb-3"><code>aws s3 cp /path/to/your/file_R1.fastq.gz s3://{{ uploads_bucket }}/{{ project.project_id }}/input/file_R1.fastq.gz</code></pre>
+                        
+                        <p class="mb-2"><strong>Upload multiple files (all .fastq.gz in a directory):</strong></p>
+                        <pre class="mb-3"><code>aws s3 sync /path/to/your/fastq/directory/ s3://{{ uploads_bucket }}/{{ project.project_id }}/input/ --exclude "*" --include "*.fastq.gz" --include "*.fq.gz"</code></pre>
+                        
+                        <p class="mb-2"><strong>Upload with progress indicator:</strong></p>
+                        <pre class="mb-3"><code>aws s3 cp /path/to/your/file_R1.fastq.gz s3://{{ uploads_bucket }}/{{ project.project_id }}/input/file_R1.fastq.gz --cli-read-timeout 0</code></pre>
+                        
+                        <p class="mb-2"><strong>Verify files were uploaded:</strong></p>
+                        <pre class="mb-0"><code>aws s3 ls s3://{{ uploads_bucket }}/{{ project.project_id }}/input/ --recursive</code></pre>
+                    </div>
+                </div>
+            </li>
+            <li class="mb-2">
+                <strong>Register the sample:</strong>
+                <ul>
+                    <li>Click the <strong>"Register New Sample"</strong> button above</li>
+                    <li>Enter a sample name (e.g., "Sample_001")</li>
+                    <li>Select the R1 FASTQ file path from the dropdown (files will appear after upload)</li>
+                    <li>If paired-end, select the R2 FASTQ file path</li>
+                    <li>Optionally add metadata (JSON format)</li>
+                </ul>
+            </li>
+            <li class="mb-2">
+                <strong>Launch analysis:</strong>
+                <ul>
+                    <li>After registration, go to the sample detail page</li>
+                    <li>Click <strong>"Launch Analysis"</strong> to start processing</li>
+                    <li>Monitor job progress in the "Jobs" section</li>
+                </ul>
+            </li>
+        </ol>
+        <div class="alert alert-warning mt-3 mb-0">
+            <i class="bi bi-exclamation-triangle"></i> 
+            <strong>Note:</strong> Make sure your FASTQ files are uploaded to S3 before registering the sample. 
+            The file paths must match exactly (including the full S3 key path).
+        </div>
+    </div>
+    </div>
+</div>
+
+<script>
+// Toggle chevron icon when collapse is toggled
+document.addEventListener('DOMContentLoaded', function() {
+    const collapseElement = document.getElementById('uploadInstructions');
+    const iconElement = document.getElementById('uploadInstructionsIcon');
+    
+    if (collapseElement && iconElement) {
+        collapseElement.addEventListener('show.bs.collapse', function() {
+            iconElement.classList.remove('bi-chevron-up');
+            iconElement.classList.add('bi-chevron-down');
+        });
+        collapseElement.addEventListener('hide.bs.collapse', function() {
+            iconElement.classList.remove('bi-chevron-down');
+            iconElement.classList.add('bi-chevron-up');
+        });
+    }
+});
+</script>
+
+<h2 class="mb-3">Registered Samples</h2>
+{% if samples %}
+    <div class="table-responsive">
+        <table class="table table-striped">
+            <thead>
+                <tr>
+                    <th>Sample ID</th>
+                    <th>Sample Name</th>
+                    <th>Registered</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for sample in samples %}
+                <tr>
+                    <td><code>{{ sample.sample_id }}</code></td>
+                    <td>{{ sample.sample_name }}</td>
+                    <td>{{ sample.get('registered_at', 'N/A')[:10] }}</td>
+                    <td>
+                        <a href="{{ url_for('sample_detail', sample_id=sample.sample_id) }}" 
+                           class="btn btn-sm btn-primary">
+                            <i class="bi bi-eye"></i> View
+                        </a>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+{% else %}
+    <div class="alert alert-info">
+        <i class="bi bi-info-circle"></i> No samples registered yet.
+    </div>
+{% endif %}
+
+<h2 class="mb-3 mt-4">Uploaded Files</h2>
+{% if uploaded_files %}
+    <div class="table-responsive">
+        <table class="table table-striped">
+            <thead>
+                <tr>
+                    <th>File Name</th>
+                    <th>Size</th>
+                    <th>Last Modified</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for file in uploaded_files %}
+                <tr>
+                    <td><code>{{ file.Key.split('/')[-1] }}</code></td>
+                    <td>{{ "%.2f"|format(file.Size / 1024 / 1024) }} MB</td>
+                    <td>{{ file.LastModified.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+{% else %}
+    <div class="alert alert-info">
+        <i class="bi bi-info-circle"></i> No files uploaded yet.
+    </div>
+{% endif %}
+{% endblock %}
+

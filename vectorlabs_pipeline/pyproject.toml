@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=65.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vectorlabs-pipeline"
+version = "0.1.0"
+description = "Vectorlabs antibody chain identification and analysis pipeline"
+requires-python = ">=3.10"
+dependencies = [
+    "biopython>=1.81",
+    "click>=8.1",
+    "pyyaml>=6.0",
+]
+
+[project.scripts]
+vectorlabs = "vectorlabs_pipeline.cli:main"
