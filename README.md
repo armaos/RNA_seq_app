@@ -87,7 +87,7 @@ See `docs/SETUP.md` for deployment instructions.
 
 ## Documentation
 
-- [Project Proposal](PROJECT_PROPOSAL.md) - Complete project specification
+
 - [Setup Guide](docs/SETUP.md) - Deployment and configuration instructions
 - [User Guide](docs/USER_GUIDE.md) - End-user documentation
 
