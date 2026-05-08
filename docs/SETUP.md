@@ -48,6 +48,7 @@ subnet-348c011a  us-east-1b
 subnet-6e491f24  us-east-1c
 `
 **Note**: You need at least 2 subnet IDs (comma-separated for CloudFormation)
+Use these values in `cloudformation/parameters.json`: set `VpcId` to the `vpc-...` value and `SubnetIds` to a comma-separated list of `subnet-...` values.
 
 
 ```bash
