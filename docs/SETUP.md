@@ -340,7 +340,7 @@ cd flask-app
 pip3 install --user -r requirements.txt
 ```
 
-6. Set environment variables by running `./scripts/get-flask-config.sh` from the project root on EC2 (this creates `flask-app/.env`; optionally copy it to `/home/ec2-user/.env` for systemd `EnvironmentFile`)
+6. Set environment variables (see Step 8 for the canonical `./scripts/get-flask-config.sh` workflow)
 7. Run with gunicorn:
 
 ```bash
